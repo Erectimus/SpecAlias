@@ -1,0 +1,15 @@
+# CurseForge packaging: https://support.curseforge.com/support/solutions/articles/9000197281-automatic-packaging
+# Pushing a tag builds a file: tags containing "alpha" or "beta" upload as that
+# release type, any other tag (e.g. 1.2.0) as a release.
+
+# The zip's folder must match SpecAlias.toc, or the game won't load it.
+package-as: SpecAlias
+
+# Used as the changelog of every uploaded file.
+manual-changelog:
+  filename: CHANGELOG.md
+  markup-type: markdown
+
+# Repo-only files. Dotfiles (and this file) are left out automatically.
+ignore:
+  - README.md

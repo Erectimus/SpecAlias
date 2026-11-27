@@ -1,0 +1,7 @@
+## Interface: 16001
+## Title: SpecAlias
+## Notes: Name your talent specs and give each one an icon.
+## Version: @project-version@
+## SavedVariablesPerCharacter: SpecAliasDB
+
+SpecAlias.lua
