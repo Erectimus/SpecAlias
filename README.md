@@ -6,7 +6,10 @@ Secondary talent specs and give each one an icon.
 - Names replace the "Primary" and "Secondary" tab labels on the talent panel.
 - The active spec's icon is shown on screen. Unlock it to drag it anywhere and
   resize it from its corner. Its corners can be rounded (up to a full circle),
-  and it can have a solid colored border or the game's minimap button ring.
+  and it can have a solid colored border or one of several borders made from
+  the game's own art (rings, frames and edges).
+- Optionally, the icon glows when you're in the wrong spec for where you are
+  (e.g. your Secondary spec in a dungeon you've set to Primary).
 
 ## Usage
 

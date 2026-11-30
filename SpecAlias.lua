@@ -4,7 +4,16 @@ local LABELS = { "Primary", "Secondary" }
 local QUESTION_MARK = "Interface\\Icons\\INV_Misc_QuestionMark"
 local db, display, category
 local panel, rows, picker, colorSwatch
-local sliders, checks, layoutRows = {}, {}, {}
+local sliders, checks, layoutRows, ruleDropdowns = {}, {}, {}, {}
+
+-- Content the wrong-spec glow can watch, keyed by IsInInstance()'s instance type.
+local CONTENT = {
+	{ key = "party", name = "Dungeons" },
+	{ key = "raid", name = "Raids" },
+	{ key = "pvp", name = "Battlegrounds" },
+	{ key = "arena", name = "Arenas" },
+	{ key = "none", name = "Open world" },
+}
 
 local function activeGroup()
 	local SI = C_SpecializationInfo
@@ -15,6 +24,18 @@ end
 local function texturePath(icon)
 	if type(icon) == "string" and not icon:find("[\\/]") then return "Interface\\Icons\\" .. icon end
 	return icon
+end
+
+local function specName(group)
+	return db.names[group] or LABELS[group]
+end
+
+-- True when the glow is on and where you are calls for the other spec.
+local function wrongSpec()
+	if not db.glow then return false end
+	local _, instanceType = IsInInstance()
+	local wanted = db.glowRules[instanceType or "none"]
+	return wanted ~= nil and wanted ~= activeGroup()
 end
 
 -- Talent panel tabs ----------------------------------------------------------
@@ -118,24 +139,74 @@ local function fillShape(shape, texture, r, g, b, a)
 end
 
 -- Each style says which controls apply: sized uses the thickness, tinted the
--- color; a shape forces the icon round.
+-- color; a shape fixes the icon's shape (and hides Rounding).
+--
+-- Game art is fitted round the icon, in icon sizes: art is the texture's size,
+-- x/y its middle's offset from the icon's middle, outer the width of its
+-- visible outer edge (where the wrong-spec glow starts). Edge borders are drawn
+-- by a backdrop: edge is its edge size, inset how far it sits outside the icon.
+-- Fits come from how other Forever addons place the same art.
 local BORDER_STYLES = {
 	{ key = "none", name = "None" },
 	{ key = "solid", name = "Solid", sized = true, tinted = true },
-	{ key = "ring", name = "Minimap ring", shape = "circle" },
+	-- LibDBIcon's layout: a 53px ring over a 20px icon inset by (7, -5).
+	{ key = "ring", name = "Minimap ring", shape = "circle", file = "Interface\\Minimap\\MiniMap-TrackingBorder",
+		art = 53 / 20, x = 0.475, y = -0.575, outer = 1.45 },
+	{ key = "portrait", name = "Portrait frame", shape = "circle",
+		atlas = "ui-frame-genericplayerchoice-portrait-border", art = 1, outer = 1 },
+	{ key = "badge", name = "Badge ring", shape = "circle", atlas = "AutoQuest-badgeborder", art = 24 / 22, outer = 24 / 22 },
+	{ key = "faction", name = "Faction ring", shape = "circle", atlas = "Map_Faction_Ring",
+		art = 71 / 60, y = -2 / 60, outer = 71 / 60 },
+	{ key = "select", name = "Selection ring", shape = "circle", atlas = "charactercreate-ring-select", art = 1.5, outer = 1.35 },
+	-- The action button's slot: 66px over a 36px button, one unit down; 37 of its 64px show.
+	{ key = "slot", name = "Action slot", shape = "square", file = "Interface\\Buttons\\UI-Quickslot2",
+		art = 66 / 36, y = -1 / 36, outer = 37 / 64 * 66 / 36 },
+	{ key = "spell", name = "Spell border", shape = "square", atlas = "Adventures-Spell-Border", art = 1.14, outer = 1.14 },
+	{ key = "thin", name = "Thin frame", shape = "square", atlas = "communities-create-avatar-border-hover", art = 1.05, outer = 1.05 },
+	{ key = "thick", name = "Thick frame", shape = "square", atlas = "communities-create-avatar-border-selected", art = 1.08, outer = 1.08 },
+	{ key = "tooltip", name = "Tooltip edge", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edge = 0.4, inset = 0.08 },
+	{ key = "goldDialog", name = "Dialog edge (gold)", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Gold-Border", edge = 0.6, inset = 0.17 },
+	{ key = "dialog", name = "Dialog edge", edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border", edge = 0.6, inset = 0.17 },
 }
+
+-- Some atlases are only known from the retail and classic clients, so styles
+-- whose atlas this client lacks aren't offered.
+local function available(style)
+	if not style.atlas then return true end
+	return C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(style.atlas) ~= nil
+end
 
 local function borderStyle()
 	for _, style in ipairs(BORDER_STYLES) do
-		if style.key == db.borderStyle then return style end
+		if style.key == db.borderStyle and available(style) then return style end
 	end
 	return BORDER_STYLES[1]
+end
+
+local function isRound(style)
+	return style.shape == "circle" or (not style.shape and db.rounding >= 100)
+end
+
+local function setArt(texture, style)
+	if style.atlas then
+		texture:SetAtlas(style.atlas, false)
+	else
+		texture:SetTexture(style.file)
+		texture:SetTexCoord(0, 1, 0, 1) -- an atlas set before leaves its crop
+	end
+end
+
+local function placeArt(texture, style, size)
+	texture:SetSize(size * style.art, size * style.art)
+	texture:ClearAllPoints()
+	texture:SetPoint("CENTER", display, "CENTER", size * (style.x or 0), size * (style.y or 0))
 end
 
 local function drawIcon(size)
 	local style = borderStyle()
 	local icon = db.icons[activeGroup()]
-	local radius = (style.shape == "circle" and 100 or db.rounding) / 100 * size / 2
+	local rounding = style.shape == "circle" and 100 or style.shape == "square" and 0 or db.rounding
+	local radius = rounding / 100 * size / 2
 	fillShape(display.icon, texturePath(icon) or QUESTION_MARK)
 	layoutShape(display.icon, size, 0, radius)
 
@@ -150,13 +221,47 @@ local function drawIcon(size)
 		layoutShape(display.border, size, t, radius > 0 and radius + t or 0)
 	end
 
-	local ring = display.ring
-	ring:SetShown(style.key == "ring")
-	-- LibDBIcon's layout: a 53px ring over a 20px icon inset by (7, -5).
-	local k = size / 20
-	ring:SetSize(53 * k, 53 * k)
-	ring:ClearAllPoints()
-	ring:SetPoint("TOPLEFT", display, "TOPLEFT", -7 * k, 5 * k)
+	local hasArt = style.art ~= nil
+	display.art:SetShown(hasArt)
+	if hasArt then
+		setArt(display.art, style)
+		placeArt(display.art, style, size)
+	end
+
+	local edged = style.edgeFile ~= nil
+	display.edge:SetShown(edged)
+	if edged then
+		local inset = size * style.inset
+		display.edge:ClearAllPoints()
+		display.edge:SetPoint("TOPLEFT", -inset, inset)
+		display.edge:SetPoint("BOTTOMRIGHT", inset, -inset)
+		display.edge:SetBackdrop({ edgeFile = style.edgeFile, edgeSize = math.max(4, size * style.edge) })
+	end
+
+	-- The border's visible outer edge, where the wrong-spec glow starts.
+	local outer = size
+	if solid then outer = size + 2 * db.borderSize
+	elseif hasArt then outer = size * style.outer
+	elseif edged then outer = size * (1 + 2 * style.inset) end
+
+	-- Blizzard sizes the proc glow 1.4x the button (the highlight texture 62/36).
+	local spread = display.alert.proc and 1.4 or 62 / 36
+	display.alert:SetSize(outer * spread, outer * spread)
+	-- Round glow: the border art lit up in gold, and circles behind it that
+	-- reach past its outer edge.
+	for _, artGlow in ipairs(display.artGlow) do
+		if hasArt then
+			setArt(artGlow, style)
+			artGlow:SetBlendMode("ADD")
+			artGlow:SetVertexColor(1, 0.82, 0.4)
+			placeArt(artGlow, style, size)
+		end
+	end
+	for i, halo in ipairs(display.halo) do
+		local across = outer + size * 0.08 * i
+		halo:SetSize(across, across)
+		halo:SetPoint("CENTER")
+	end
 end
 
 local function updateDisplay()
@@ -171,7 +276,36 @@ local function updateDisplay()
 	if db.locked then display:EnableKeyboard(false) end
 	display.unlocked:SetShown(not db.locked)
 	display.grip:SetShown(not db.locked)
-	display:SetShown(db.showIcon and (icon ~= nil or not db.locked))
+	local glowing = wrongSpec()
+	-- Blizzard's proc glow is square art, so a round icon gets its own glow.
+	local style = borderStyle()
+	local round = isRound(style)
+	local halo = glowing and round
+	for _, part in ipairs(display.roundGlow) do
+		-- The gold copy lights up the border art, so it needs art under it.
+		part:SetShown(halo and (style.art ~= nil or not part.art))
+		if halo ~= part.pulse:IsPlaying() then
+			if halo then part.pulse:Play() else part.pulse:Stop() end
+		end
+	end
+	local proc = glowing and not round
+	local alert = display.alert
+	if proc and not alert:IsShown() then
+		alert:Show()
+		if alert.proc then
+			alert.ProcStartAnim:Play() -- the burst, then the loop follows
+			alert.looping = true
+		end
+	elseif not proc and alert:IsShown() then
+		if alert.proc then
+			alert.looping = nil
+			alert.ProcStartAnim:Stop()
+			alert.ProcLoop:Stop()
+		end
+		alert:Hide()
+	end
+	-- Shown without an icon when unlocked (to place it) or glowing (to warn).
+	display:SetShown(db.showIcon and (icon ~= nil or not db.locked or glowing))
 end
 
 local NUDGE = { UP = { 0, 1 }, DOWN = { 0, -1 }, LEFT = { -1, 0 }, RIGHT = { 1, 0 } }
@@ -210,8 +344,73 @@ local function createDisplay()
 
 	display.icon = newShape("ARTWORK", ICON_CROP)
 	display.border = newShape("BACKGROUND")
-	display.ring = display:CreateTexture(nil, "OVERLAY", nil, 1)
-	display.ring:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+	-- Border art (ring, frames) over the icon's edge; edge borders on a backdrop.
+	display.art = display:CreateTexture(nil, "OVERLAY", nil, 1)
+	display.edge = CreateFrame("Frame", nil, display, "BackdropTemplate")
+	display.edge:SetFrameLevel(display:GetFrameLevel() + 1)
+	-- Wrong-spec warning: Blizzard's spell proc glow, as on an action button.
+	local made, alert = pcall(CreateFrame, "Frame", nil, display, "ActionButtonSpellAlertTemplate")
+	if made and alert and type(alert.ProcStartAnim) == "table" and type(alert.ProcLoop) == "table" then
+		alert.proc = true
+		-- Forever's template doesn't stop its loop as it hides (updateDisplay
+		-- does), so it's restarted when shown again with the icon.
+		alert:HookScript("OnShow", function(self)
+			if self.looping then self.ProcLoop:Play() end
+		end)
+	else
+		-- Without the template: the action button's yellow highlight, pulsing.
+		if made and alert and alert.Hide then alert:Hide() end
+		alert = CreateFrame("Frame", nil, display)
+		local glow = alert:CreateTexture(nil, "OVERLAY")
+		glow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+		glow:SetBlendMode("ADD")
+		glow:SetAllPoints()
+		local pulse = alert:CreateAnimationGroup()
+		pulse:SetLooping("BOUNCE")
+		local fade = pulse:CreateAnimation("Alpha")
+		fade:SetFromAlpha(1)
+		fade:SetToAlpha(0.3)
+		fade:SetDuration(0.6)
+		alert:SetScript("OnShow", function() pulse:Play() end)
+		alert:SetScript("OnHide", function() pulse:Stop() end)
+	end
+	alert:SetPoint("CENTER")
+	alert:SetFrameLevel(display:GetFrameLevel() + 3)
+	alert:Hide()
+	display.alert = alert
+
+	-- Round icons: the border art lit up in gold (drawn three times, since
+	-- light added to dark metal is faint; drawIcon sets its art), over a halo
+	-- of centered gold circles behind the icon that brightens toward it. All
+	-- pulse together.
+	display.roundGlow = {}
+	local function roundPart(layer, sublevel, art)
+		local part = display:CreateTexture(nil, layer, nil, sublevel)
+		if art then
+			part.art = true
+		else
+			part:SetColorTexture(1, 0.82, 0.4, 0.3)
+			local mask = display:CreateMaskTexture()
+			mask:SetTexture(CIRCLE_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+			mask:SetAllPoints(part)
+			part:AddMaskTexture(mask)
+		end
+		part:SetBlendMode("ADD")
+		part:Hide()
+		part.pulse = part:CreateAnimationGroup()
+		part.pulse:SetLooping("BOUNCE")
+		local fade = part.pulse:CreateAnimation("Alpha")
+		fade:SetFromAlpha(1)
+		fade:SetToAlpha(0.35)
+		fade:SetDuration(0.5)
+		display.roundGlow[#display.roundGlow + 1] = part
+		return part
+	end
+	display.artGlow, display.halo = {}, {}
+	for i = 1, 3 do
+		display.artGlow[i] = roundPart("OVERLAY", 3, true)
+		display.halo[i] = roundPart("BACKGROUND", -8)
+	end
 	-- Follows the corner grip live while sizing.
 	display:SetScript("OnSizeChanged", function(_, w, h) drawIcon(math.min(w, h)) end)
 	display.unlocked = display:CreateTexture(nil, "OVERLAY")
@@ -253,8 +452,10 @@ local function updatePanel()
 	for _, entry in ipairs(checks) do entry.check:SetChecked(entry.get()) end
 	local c = db.borderColor
 	colorSwatch.color:SetColorTexture(c.r, c.g, c.b, c.a)
+	-- Refresh the shown choice, which may be a spec that was just renamed.
+	for _, dropdown in ipairs(ruleDropdowns) do dropdown:GenerateMenu() end
 
-	-- Stack the rows below Size, hiding the ones this border style doesn't use.
+	-- Stack the rows below Size, hiding the ones that don't apply.
 	local style = borderStyle()
 	local y = -324
 	for _, row in ipairs(layoutRows) do
@@ -271,6 +472,7 @@ local function setName(group, name)
 	name = strtrim(name or "")
 	db.names[group] = name ~= "" and name or nil
 	refreshTabs()
+	updatePanel()
 end
 
 local function setIcon(group, icon)
@@ -481,8 +683,9 @@ local function createPanel()
 		return fs
 	end
 
-	-- Rows below Size are stacked by updatePanel, which skips those the
-	-- border style doesn't use. visible(style) decides; no visible = always.
+	-- Rows below Size are stacked by updatePanel, which skips those that don't
+	-- apply (unused by the border style, or glow options while it's off).
+	-- visible(style) decides; no visible = always.
 	local function newRow(visible)
 		local row = CreateFrame("Frame", nil, panel)
 		row:SetSize(600, 28)
@@ -490,17 +693,19 @@ local function createPanel()
 		return row
 	end
 
-	local function makeCheck(text, x, y, get, set)
-		local check = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+	local function makeCheck(parent, text, x, y, get, set)
+		local check = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
 		check:SetPoint("TOPLEFT", x, y)
 		check:SetScript("OnClick", function(self)
 			set(self:GetChecked())
 			updateDisplay()
+			updatePanel()
 		end)
-		local fs = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+		local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
 		fs:SetPoint("LEFT", check, "RIGHT", 2, 0)
 		fs:SetText(text)
 		checks[#checks + 1] = { check = check, get = get }
+		return fs
 	end
 
 	local function makeSlider(parent, y, text, key, min, max, suffix)
@@ -533,8 +738,8 @@ local function createPanel()
 		sliders[key] = slider
 	end
 
-	makeCheck("Show on-screen icon", 12, -248, function() return db.showIcon end, function(v) db.showIcon = v end)
-	makeCheck("Lock position and size", 250, -248, function() return db.locked end, function(v) db.locked = v end)
+	makeCheck(panel, "Show on-screen icon", 12, -248, function() return db.showIcon end, function(v) db.showIcon = v end)
+	makeCheck(panel, "Lock position and size", 250, -248, function() return db.locked end, function(v) db.locked = v end)
 	makeSlider(panel, -292, "Size", "iconSize", 16, 256)
 
 	local styleRow = newRow()
@@ -544,11 +749,13 @@ local function createPanel()
 	styleDropdown:SetPoint("TOPLEFT", 110, 0)
 	styleDropdown:SetupMenu(function(_, root)
 		for _, style in ipairs(BORDER_STYLES) do
-			root:CreateRadio(style.name, function() return db.borderStyle == style.key end, function()
-				db.borderStyle = style.key
-				updateDisplay()
-				updatePanel()
-			end)
+			if available(style) then
+				root:CreateRadio(style.name, function() return db.borderStyle == style.key end, function()
+					db.borderStyle = style.key
+					updateDisplay()
+					updatePanel()
+				end)
+			end
 		end
 	end)
 
@@ -600,6 +807,38 @@ local function createPanel()
 	nudgeHelp:SetPoint("LEFT", reset, "RIGHT", 12, 0)
 	nudgeHelp:SetText("Tip: while unlocked, hover the icon and use the arrow keys to nudge it (hold Shift for 10 px).")
 
+	-- Wrong-spec glow: off by default; its choices show only while it's on.
+	local glowRow = newRow()
+	local glowLabel = makeCheck(glowRow, "Glow when in the wrong spec", 12, 0,
+		function() return db.glow end, function(v) db.glow = v end)
+	local glowHelp = glowRow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+	glowHelp:SetPoint("LEFT", glowLabel, "RIGHT", 12, 0)
+	glowHelp:SetText("Pick the spec each kind of content needs.")
+
+	local glowOn = function() return db.glow end
+	local ruleRow
+	for i, content in ipairs(CONTENT) do
+		local col = (i - 1) % 3
+		if col == 0 then ruleRow = newRow(glowOn) end
+		local x = 16 + col * 195
+		label(ruleRow, content.name, x, -6)
+		local dropdown = CreateFrame("DropdownButton", nil, ruleRow, "WowStyle1DropdownTemplate")
+		dropdown:SetWidth(100)
+		dropdown:SetPoint("TOPLEFT", x + 88, 0)
+		dropdown:SetupMenu(function(_, root)
+			local function choice(text, group)
+				root:CreateRadio(text, function() return db.glowRules[content.key] == group end, function()
+					db.glowRules[content.key] = group
+					updateDisplay()
+				end)
+			end
+			choice("Any", nil)
+			choice(specName(1), 1)
+			choice(specName(2), 2)
+		end)
+		ruleDropdowns[#ruleDropdowns + 1] = dropdown
+	end
+
 	panel:SetScript("OnShow", updatePanel)
 	panel:SetScript("OnHide", function() if picker then picker:Hide() end end)
 
@@ -627,6 +866,8 @@ local function initDB()
 	db.borderSize = (db.borderSize or 0) > 0 and db.borderSize or 2
 	db.borderColor = db.borderColor or { r = 0, g = 0, b = 0, a = 1 }
 	db.borderSides = nil -- per-side borders were removed
+	db.glow = db.glow == true
+	db.glowRules = db.glowRules or {} -- instance type -> spec group; missing = any
 	SpecAliasDB = db
 end
 
